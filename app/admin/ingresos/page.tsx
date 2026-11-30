@@ -9,6 +9,22 @@ function formatBs(v: number) { return v.toLocaleString('es-VE', { minimumFractio
 function formatUsd(v: number) { return '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 
 /**
+ * A cuánto salió el m³ en divisa: el monto cobrado en $ dividido entre el
+ * volumen del ingreso. Es un dato derivado, no se guarda: sirve para comparar
+ * de un vistazo a qué precio se le vendió a cada cliente.
+ *
+ * Devuelve null cuando no hay volumen cargado (m³ es opcional en el
+ * formulario) o cuando es 0, que dividiría por cero.
+ */
+function precioPorM3(ingreso: any): number | null {
+  const m3 = Number(ingreso?.m3 || 0);
+  if (!m3) return null;
+  const usd = Number(ingreso?.precioDivisa || 0);
+  if (!usd) return null;
+  return usd / m3;
+}
+
+/**
  * Tarjeta de indicador. El relieve sale de las clases compartidas de
  * globals.css (.superficie / .indicador): sombra en capas, un degradado de
  * fondo y una inclinación mínima al pasar el mouse. El color lo pone cada
@@ -151,9 +167,11 @@ export default function IngresosPage() {
                 <th className="px-4 py-3 text-left font-semibold text-slate-600">Banco</th>
                 <th className="px-4 py-3 text-left font-semibold text-slate-600">Cliente</th>
                 <th className="px-4 py-3 text-left font-semibold text-slate-600">Vendedor</th>
+                <th className="px-4 py-3 text-left font-semibold text-slate-600">Producto</th>
                 <th className="px-4 py-3 text-right font-semibold text-slate-600">M³</th>
                 <th className="px-4 py-3 text-right font-semibold text-slate-600">Monto (Bs)</th>
                 <th className="px-4 py-3 text-right font-semibold text-slate-600">Monto ($)</th>
+                <th className="px-4 py-3 text-right font-semibold text-slate-600">$ / M³</th>
                 <th className="px-4 py-3 text-center font-semibold text-slate-600">Tipo</th>
                 <th className="px-4 py-3 text-center font-semibold text-slate-600">Comprobante</th>
                 <th className="px-4 py-3 text-center font-semibold text-slate-600">Editar</th>
@@ -161,7 +179,7 @@ export default function IngresosPage() {
             </thead>
             <tbody>
               {ingresos.length === 0 ? (
-                <tr><td colSpan={10} className="px-4 py-16 text-center">
+                <tr><td colSpan={12} className="px-4 py-16 text-center">
                   <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-slate-50 text-slate-300 ring-1 ring-slate-100"><Receipt size={22} /></div>
                   <p className="mt-3 font-semibold text-slate-500">No hay ingresos registrados</p>
                   <p className="text-sm text-slate-400">Los cobros que registres aparecen acá.</p>
@@ -172,9 +190,28 @@ export default function IngresosPage() {
                   <td className="px-4 py-3 text-slate-700">{ing.banco}</td>
                   <td className="px-4 py-3 text-slate-700">{ing.nombreCliente}</td>
                   <td className="px-4 py-3 text-slate-700">{ing.vendedor || '—'}</td>
+                  {/* El producto es la resistencia que se eligió en el
+                      formulario. Los ingresos sin producto (cobros que no son
+                      de concreto, o cargados antes) salen con un guión. */}
+                  <td className="px-4 py-3">
+                    {ing.resistencia ? (
+                      <span className="inline-flex items-center rounded-lg bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 ring-1 ring-inset ring-slate-200 whitespace-nowrap">
+                        {ing.resistencia}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-right text-slate-700">{ing.m3 || '—'}</td>
                   <td className="px-4 py-3 text-right font-bold tabular-nums text-slate-900">{formatBs(ing.totalBs || 0)}</td>
                   <td className="px-4 py-3 text-right tabular-nums font-semibold text-emerald-600">${(ing.precioDivisa || 0).toFixed(4)}</td>
+                  {/* A cuánto salió el m³ en divisa. Sin volumen no hay con
+                      qué dividir, así que va un guión. */}
+                  <td className="px-4 py-3 text-right tabular-nums text-slate-700">
+                    {precioPorM3(ing) !== null
+                      ? <span className="font-semibold">{formatUsd(precioPorM3(ing) as number)}</span>
+                      : <span className="text-slate-400">—</span>}
+                  </td>
                   <td className="px-4 py-3 text-center">
                     <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide ring-1 ring-inset ${ing.tipoDocumento === 'ANTICIPO' ? 'bg-amber-50 text-amber-700 ring-amber-200' : 'bg-blue-50 text-blue-700 ring-blue-200'}`}>
                       {ing.tipoDocumento || 'Factura'}
