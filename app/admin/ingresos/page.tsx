@@ -197,7 +197,14 @@ export default function IngresosPage() {
                       guión. */}
                   <td className="px-4 py-3">
                     {ing.resistencia ? (
-                      <span className="inline-flex items-center rounded-lg bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 ring-1 ring-inset ring-slate-200 whitespace-nowrap">
+                      <span
+                        className="inline-flex items-center rounded-lg bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 ring-1 ring-inset ring-slate-200 whitespace-nowrap"
+                        title={
+                          ing.producto_origen === 'guias' ? 'Pulgada deducida de las guías de despacho del cliente'
+                            : !ing.pulgada ? 'Edite el ingreso y elija el producto para ver la pulgada'
+                            : undefined
+                        }
+                      >
                         {etiquetaProducto(ing.resistencia, ing.pulgada)}
                       </span>
                     ) : (

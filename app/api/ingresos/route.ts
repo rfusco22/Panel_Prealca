@@ -56,6 +56,95 @@ async function resolverProducto(body: any): Promise<{ productoId: number | null;
   return { productoId: null, resistencia: texto || null };
 }
 
+// Comparaciones de texto tolerantes: la resistencia está cargada con y sin
+// espacios ("280 kgf/cm²FIBRA"), y el RIF con y sin guiones.
+const normalizarTexto = (v: unknown) => String(v ?? '').toUpperCase().replace(/\s+/g, '');
+const normalizarRif = (v: unknown) => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+type ProductoDeducido = { id: number; origen: 'guardado' | 'resistencia' | 'guias' };
+
+/**
+ * Qué producto corresponde a cada ingreso, para mostrar la pulgada.
+ *
+ * Los ingresos cargados antes de producto_id solo guardan el texto de la
+ * resistencia, y hay varios productos con la misma resistencia y distinta
+ * pulgada. Para esos se busca, en orden:
+ *
+ *   1. El producto guardado en el ingreso, si lo tiene.
+ *   2. El único producto con esa resistencia, si hay uno solo.
+ *   3. Las guías de despacho del mismo cliente: si todas las que tienen esa
+ *      resistencia son de un mismo producto, es ese. Si el cliente llevó dos
+ *      pulgadas distintas no se elige ninguna: queda para que lo elija quien
+ *      edite el ingreso.
+ *
+ * Solo se usa para mostrar y para proponer el producto al editar; no se
+ * escribe nada en la base hasta que alguien guarde el ingreso.
+ */
+async function deducirProductos() {
+  const productos: any = await query('SELECT id, resistencia, pulgada FROM productos');
+  const pulgadaPorId = new Map<number, string>();
+  const resistenciaPorId = new Map<number, string>();
+  const idsPorResistencia = new Map<string, number[]>();
+  productos.forEach((p: any) => {
+    const id = Number(p.id);
+    pulgadaPorId.set(id, p.pulgada);
+    resistenciaPorId.set(id, normalizarTexto(p.resistencia));
+    const clave = normalizarTexto(p.resistencia);
+    idsPorResistencia.set(clave, [...(idsPorResistencia.get(clave) || []), id]);
+  });
+
+  // Productos despachados a cada cliente, por RIF y por nombre (los ingresos
+  // guardan los dos como texto, no el id del cliente). Se une solo por ids,
+  // sin comparar textos en SQL.
+  const guias: any = await query(
+    `SELECT c.rif, c.nombre, gd.producto_id AS productoId
+     FROM guia_despacho gd
+     JOIN clientes c ON gd.cliente_id = c.id
+     WHERE gd.producto_id IS NOT NULL AND COALESCE(gd.anulada, 0) = 0
+     GROUP BY c.rif, c.nombre, gd.producto_id`
+  );
+  const porRif = new Map<string, Set<number>>();
+  const porNombre = new Map<string, Set<number>>();
+  const agregar = (mapa: Map<string, Set<number>>, clave: string, id: number) => {
+    if (!clave) return;
+    if (!mapa.has(clave)) mapa.set(clave, new Set());
+    mapa.get(clave)!.add(id);
+  };
+  guias.forEach((g: any) => {
+    const id = Number(g.productoId);
+    const resistencia = resistenciaPorId.get(id);
+    if (!resistencia) return;
+    const rif = normalizarRif(g.rif);
+    if (rif) agregar(porRif, `${rif}|${resistencia}`, id);
+    agregar(porNombre, `${normalizarTexto(g.nombre)}|${resistencia}`, id);
+  });
+
+  const unico = (ids?: Set<number> | number[]) => {
+    const lista = ids ? [...ids] : [];
+    return lista.length === 1 ? lista[0] : null;
+  };
+
+  const productoDe = (r: any): ProductoDeducido | null => {
+    const guardado = Number(r.producto_id);
+    if (guardado && pulgadaPorId.has(guardado)) return { id: guardado, origen: 'guardado' };
+
+    const resistencia = normalizarTexto(r.resistencia);
+    if (!resistencia) return null;
+
+    const porTexto = unico(idsPorResistencia.get(resistencia));
+    if (porTexto) return { id: porTexto, origen: 'resistencia' };
+
+    // Por RIF primero; el nombre solo si el RIF no aparece en ninguna guía.
+    const rif = normalizarRif(r.rif);
+    const delCliente = (rif && porRif.get(`${rif}|${resistencia}`))
+      || porNombre.get(`${normalizarTexto(r.nombreCliente)}|${resistencia}`);
+    const porGuias = unico(delCliente);
+    return porGuias ? { id: porGuias, origen: 'guias' } : null;
+  };
+
+  return { productoDe, pulgadaPorId };
+}
+
 /** Normaliza el tipo que llega del formulario; cualquier otra cosa es NULL. */
 function tipoIngreso(valor: unknown): 'PREMEZCLADO' | 'PREALCA' | null {
   const texto = typeof valor === 'string' ? valor.trim().toUpperCase() : '';
@@ -71,27 +160,23 @@ export async function GET() {
     await ensureTablaComprobantes();
     const resultados: any = await query(`SELECT * FROM ingresos ORDER BY id DESC`);
 
-    // La pulgada sale del producto guardado. Para los ingresos cargados antes
-    // de producto_id se busca por el texto de la resistencia, pero solo si un
-    // único producto la tiene: si hay dos (280 de 4" y de 5") no se adivina.
-    const productos: any = await query('SELECT id, resistencia, pulgada FROM productos');
-    const pulgadaPorId = new Map<number, string>();
-    const porResistencia = new Map<string, string[]>();
-    productos.forEach((p: any) => {
-      pulgadaPorId.set(Number(p.id), p.pulgada);
-      const lista = porResistencia.get(p.resistencia) || [];
-      lista.push(p.pulgada);
-      porResistencia.set(p.resistencia, lista);
-    });
-    const pulgadaDe = (r: any): string | null => {
-      if (r.producto_id && pulgadaPorId.has(Number(r.producto_id))) return pulgadaPorId.get(Number(r.producto_id)) ?? null;
-      const candidatas = porResistencia.get(r.resistencia);
-      return candidatas && candidatas.length === 1 ? candidatas[0] : null;
-    };
+    const { productoDe, pulgadaPorId } = await deducirProductos();
     // Solo los metadatos de los comprobantes (id, nombre, tipo), no el archivo:
     // la lista se mantiene liviana y el archivo se pide a /api/comprobantes.
     const meta = await metaComprobantes('ingreso', resultados.map((r: any) => r.id));
-    const data = resultados.map((r: any) => ({ ...r, pulgada: pulgadaDe(r), comprobantes: meta[r.id] || [] }));
+    const data = resultados.map((r: any) => {
+      const producto = productoDe(r);
+      return {
+        ...r,
+        pulgada: producto ? pulgadaPorId.get(producto.id) ?? null : null,
+        // Producto que corresponde al ingreso aunque no esté guardado, para
+        // que el formulario de edición lo traiga elegido.
+        producto_sugerido: producto?.id ?? null,
+        // 'guardado' | 'resistencia' | 'guias': de dónde salió el producto.
+        producto_origen: producto?.origen ?? null,
+        comprobantes: meta[r.id] || [],
+      };
+    });
     return NextResponse.json({ success: true, data });
   } catch (error: any) {
     console.error("Error al obtener los ingresos:", error);
