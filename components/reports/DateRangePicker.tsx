@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { Calendar, X } from 'lucide-react';
-import { aISOLocal } from '@/lib/fecha';
+import { aISOLocal, semanaLocal } from '@/lib/fecha';
 interface DateRangePickerProps {
   from: string;
   to: string;
@@ -51,8 +51,13 @@ export function QuickDateFilters({ onChange }: { onChange: (from: string, to: st
   // que "Este mes" y "Mes pasado" arrancaban un día antes.
   const fmt = (d: Date) => aISOLocal(d);
 
+  const estaSemana = semanaLocal(0);
+  const semanaPasada = semanaLocal(-1);
+
   const presets = [
     { label: 'Hoy', from: fmt(today), to: fmt(today) },
+    { label: 'Esta semana', from: estaSemana.desde, to: estaSemana.hasta },
+    { label: 'Semana pasada', from: semanaPasada.desde, to: semanaPasada.hasta },
     { label: 'Últimos 7 días', from: fmt(new Date(today.getTime() - 7 * 86400000)), to: fmt(today) },
     { label: 'Últimos 30 días', from: fmt(new Date(today.getTime() - 30 * 86400000)), to: fmt(today) },
     { label: 'Este mes', from: fmt(new Date(today.getFullYear(), today.getMonth(), 1)), to: fmt(today) },

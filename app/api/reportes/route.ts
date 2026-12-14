@@ -823,6 +823,135 @@ export async function GET(request: Request) {
         });
       }
 
+      // Reporte de despacho: en una sola consulta todo lo que se mira al
+      // cerrar la semana (o el período elegido). M³ totales y por día, por
+      // resistencia/producto, por cliente, por chofer, y M³ + viajes por
+      // unidad. Cada guía vigente es un viaje.
+      //
+      // Los mismos números existen repartidos en los reportes operativos 'm3',
+      // 'resistencia', 'clientes-top' y 'viajes'; este los junta para no tener
+      // que saltar entre cuatro pantallas con el mismo período.
+      case 'despacho': {
+        const dateFilterGuias = dateFilter.replace(/created_at/g, FECHA_GUIA);
+
+        const porDia: any = await query(
+          `SELECT DATE_FORMAT(${FECHA_GUIA}, '%Y-%m-%d') AS dia,
+                  COUNT(*) AS viajes,
+                  SUM(gd.cantidad_m3) AS totalM3
+           FROM guia_despacho gd
+           WHERE 1=1 ${GUIA_VIGENTE} ${dateFilterGuias}
+           GROUP BY DATE_FORMAT(${FECHA_GUIA}, '%Y-%m-%d')
+           ORDER BY dia`,
+          params
+        );
+
+        // Misma normalización que el reporte 'resistencia': "280 kgf/cm² FIBRA"
+        // y "280 kgf/cm²FIBRA" son el mismo concreto cargado dos veces.
+        const normalizada = `UPPER(REPLACE(COALESCE(p.resistencia, 'Sin producto'), ' ', ''))`;
+        const porProducto: any = await query(
+          `SELECT MIN(COALESCE(p.resistencia, 'Sin producto')) AS resistencia,
+                  COALESCE(NULLIF(TRIM(p.pulgada), ''), '—') AS pulgada,
+                  COUNT(*) AS viajes,
+                  SUM(gd.cantidad_m3) AS totalM3
+           FROM guia_despacho gd
+           LEFT JOIN productos p ON gd.producto_id = p.id
+           WHERE 1=1 ${GUIA_VIGENTE} ${dateFilterGuias}
+           GROUP BY ${normalizada}, COALESCE(NULLIF(TRIM(p.pulgada), ''), '—')
+           ORDER BY totalM3 DESC`,
+          params
+        );
+
+        const porCliente: any = await query(
+          `SELECT gd.cliente_id AS clienteId,
+                  COALESCE(c.nombre, 'Sin cliente') AS cliente,
+                  c.rif,
+                  COUNT(*) AS viajes,
+                  SUM(gd.cantidad_m3) AS totalM3
+           FROM guia_despacho gd
+           LEFT JOIN clientes c ON gd.cliente_id = c.id
+           WHERE 1=1 ${GUIA_VIGENTE} ${dateFilterGuias}
+           GROUP BY gd.cliente_id, COALESCE(c.nombre, 'Sin cliente'), c.rif
+           ORDER BY totalM3 DESC`,
+          params
+        );
+
+        // Por chofer_id, con el texto de la guía como respaldo para las que no
+        // quedaron vinculadas a una ficha (ver el reporte 'viajes').
+        const porChofer: any = await query(
+          `SELECT gd.chofer_id AS choferId,
+                  COALESCE(ch.nombre, NULLIF(TRIM(gd.chofer), ''), 'Sin chofer') AS chofer,
+                  ch.cedula,
+                  COUNT(*) AS viajes,
+                  SUM(gd.cantidad_m3) AS totalM3
+           FROM guia_despacho gd
+           LEFT JOIN choferes ch ON gd.chofer_id = ch.id
+           WHERE 1=1 ${GUIA_VIGENTE} ${dateFilterGuias}
+           GROUP BY gd.chofer_id, COALESCE(ch.nombre, NULLIF(TRIM(gd.chofer), ''), 'Sin chofer'), ch.cedula
+           ORDER BY totalM3 DESC`,
+          params
+        );
+
+        const porUnidad: any = await query(
+          `SELECT gd.unidad_id AS unidadId,
+                  un.numero_unidad AS numeroUnidad,
+                  un.placa,
+                  COUNT(*) AS viajes,
+                  SUM(gd.cantidad_m3) AS totalM3
+           FROM guia_despacho gd
+           LEFT JOIN unidades un ON gd.unidad_id = un.id
+           WHERE 1=1 ${GUIA_VIGENTE} ${dateFilterGuias}
+           GROUP BY gd.unidad_id, un.numero_unidad, un.placa
+           ORDER BY viajes DESC, totalM3 DESC`,
+          params
+        );
+
+        const dias = porDia.map((r: any) => ({ dia: r.dia, viajes: Number(r.viajes), totalM3: Number(r.totalM3 || 0) }));
+        const totalM3 = dias.reduce((s: number, r: any) => s + r.totalM3, 0);
+        const totalViajes = dias.reduce((s: number, r: any) => s + r.viajes, 0);
+
+        // Viajes, M³ y la participación de cada fila en el total del período.
+        const conTotales = (rows: any[]) => rows.map((r: any) => {
+          const m3 = Number(r.totalM3 || 0);
+          const viajes = Number(r.viajes);
+          return {
+            ...r,
+            viajes,
+            totalM3: m3,
+            promedioM3: viajes > 0 ? m3 / viajes : 0,
+            porcentaje: totalM3 > 0 ? (m3 / totalM3) * 100 : 0,
+          };
+        });
+
+        const productos = conTotales(porProducto);
+        const clientes = conTotales(porCliente);
+        const choferes = conTotales(porChofer);
+        const unidades = conTotales(porUnidad);
+
+        // Para el gráfico, el M³ por resistencia sin abrir por pulgada.
+        const m3PorResistencia: Record<string, number> = {};
+        productos.forEach((r: any) => {
+          m3PorResistencia[r.resistencia] = (m3PorResistencia[r.resistencia] || 0) + r.totalM3;
+        });
+
+        return NextResponse.json({
+          success: true,
+          porDia: dias,
+          porProducto: productos,
+          porCliente: clientes,
+          porChofer: choferes,
+          porUnidad: unidades,
+          summary: {
+            totalM3,
+            totalViajes,
+            promedioM3: totalViajes > 0 ? totalM3 / totalViajes : 0,
+            clientes: clientes.length,
+            choferes: choferes.length,
+            unidades: unidades.length,
+            m3PorResistencia,
+          },
+        });
+      }
+
       default:
         return NextResponse.json({ error: 'Tipo de reporte inválido' }, { status: 400 });
     }

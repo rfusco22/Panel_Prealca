@@ -163,3 +163,17 @@ export function aFechaInput(valor: unknown): string {
   const d = aFechaLocal(valor);
   return d ? aISOLocal(d) : '';
 }
+
+/**
+ * Semana de lunes a domingo, como { desde, hasta } en 'YYYY-MM-DD'.
+ * 0 = la semana en curso, -1 = la anterior. "Hoy" es el de la zona del negocio
+ * (ver hoyLocal), y el corrimiento se hace por componentes, sin milisegundos.
+ */
+export function semanaLocal(desplazamiento = 0): { desde: string; hasta: string } {
+  const [y, m, d] = hoyLocal().split('-').map(Number);
+  const hoy = new Date(y, m - 1, d);
+  const diasDesdeLunes = (hoy.getDay() + 6) % 7; // getDay: domingo = 0
+  const lunes = new Date(y, m - 1, d - diasDesdeLunes + 7 * desplazamiento);
+  const domingo = new Date(lunes.getFullYear(), lunes.getMonth(), lunes.getDate() + 6);
+  return { desde: aISOLocal(lunes), hasta: aISOLocal(domingo) };
+}

@@ -2,9 +2,22 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Users, Truck, Building2, BarChart3, ArrowRight, TrendingUp, TrendingDown, Receipt, Activity, ShoppingCart, Globe } from 'lucide-react';
+import { Users, Truck, Building2, BarChart3, ArrowRight, TrendingUp, TrendingDown, Receipt, Activity, ShoppingCart, Globe, Gauge } from 'lucide-react';
 
 const reports = [
+  {
+    title: 'Despacho',
+    subtitle: 'M³ de la semana',
+    desc: 'M³ despachados en el período, por resistencia, cliente, chofer y unidad',
+    href: 'despacho',
+    icon: Gauge,
+    color: 'bg-emerald-50 text-emerald-600',
+    items: [
+      'Arranca en la semana en curso, con selector de fechas',
+      'M³ por resistencia / producto y por cliente',
+      'M³ por chofer, y M³ y viajes por unidad',
+    ],
+  },
   {
     title: 'Clientes',
     subtitle: 'Estado de Cuenta',
