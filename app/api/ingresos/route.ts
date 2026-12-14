@@ -57,9 +57,14 @@ async function resolverProducto(body: any): Promise<{ productoId: number | null;
 }
 
 // Comparaciones de texto tolerantes: la resistencia está cargada con y sin
-// espacios ("280 kgf/cm²FIBRA"), y el RIF con y sin guiones.
-const normalizarTexto = (v: unknown) => String(v ?? '').toUpperCase().replace(/\s+/g, '');
-const normalizarRif = (v: unknown) => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+// espacios ("280 kgf/cm²FIBRA"), el RIF con y sin guiones, y el nombre del
+// cliente con y sin acentos ("VELÁZQUEZ" / "VELAZQUEZ") o puntos ("C.A." /
+// "CA"). Los acentos se quitan descomponiendo la letra (NFD) y borrando la
+// marca; la Ñ queda como N en los dos lados, así que igual coincide.
+const sinAcentos = (v: unknown) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+const normalizarTexto = (v: unknown) => sinAcentos(v).replace(/\s+/g, '');
+const normalizarNombre = (v: unknown) => sinAcentos(v).replace(/[^A-Z0-9]/g, '');
+const normalizarRif = (v: unknown) => sinAcentos(v).replace(/[^A-Z0-9]/g, '');
 
 type ProductoDeducido = { id: number; origen: 'guardado' | 'resistencia' | 'guias' };
 
@@ -116,7 +121,7 @@ async function deducirProductos() {
     if (!resistencia) return;
     const rif = normalizarRif(g.rif);
     if (rif) agregar(porRif, `${rif}|${resistencia}`, id);
-    agregar(porNombre, `${normalizarTexto(g.nombre)}|${resistencia}`, id);
+    agregar(porNombre, `${normalizarNombre(g.nombre)}|${resistencia}`, id);
   });
 
   const unico = (ids?: Set<number> | number[]) => {
@@ -137,7 +142,7 @@ async function deducirProductos() {
     // Por RIF primero; el nombre solo si el RIF no aparece en ninguna guía.
     const rif = normalizarRif(r.rif);
     const delCliente = (rif && porRif.get(`${rif}|${resistencia}`))
-      || porNombre.get(`${normalizarTexto(r.nombreCliente)}|${resistencia}`);
+      || porNombre.get(`${normalizarNombre(r.nombreCliente)}|${resistencia}`);
     const porGuias = unico(delCliente);
     return porGuias ? { id: porGuias, origen: 'guias' } : null;
   };
