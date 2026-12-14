@@ -33,6 +33,27 @@ async function ensureColumns() {
   // una categoría. En los reportes salen como "—".
   // Ver sql/migracion_tipo_ingreso.sql.
   try { await query(`ALTER TABLE ingresos ADD COLUMN tipo ENUM('PREMEZCLADO','PREALCA') NULL`); } catch {}
+  // Qué producto se cobró. Antes solo se guardaba el texto de la resistencia
+  // ("280 kgf/cm²"), que no alcanza para saber la pulgada: hay varios
+  // productos con la misma resistencia y distinto asentamiento.
+  // Ver sql/migracion_producto_ingresos.sql.
+  try { await query(`ALTER TABLE ingresos ADD COLUMN producto_id INT NULL`); } catch {}
+}
+
+/**
+ * El producto elegido en el formulario. La resistencia se toma de la ficha del
+ * producto y no del texto que manda el cliente, para que las dos no puedan
+ * quedar desparejas. Sin producto (cobros que no son de concreto, o ingresos
+ * viejos que nadie volvió a clasificar) se conserva la resistencia en texto.
+ */
+async function resolverProducto(body: any): Promise<{ productoId: number | null; resistencia: string | null }> {
+  const productoId = Number(body.producto_id);
+  if (Number.isInteger(productoId) && productoId > 0) {
+    const filas: any = await query('SELECT id, resistencia FROM productos WHERE id = ?', [productoId]);
+    if (filas.length > 0) return { productoId, resistencia: filas[0].resistencia };
+  }
+  const texto = typeof body.resistencia === 'string' ? body.resistencia.trim() : '';
+  return { productoId: null, resistencia: texto || null };
 }
 
 /** Normaliza el tipo que llega del formulario; cualquier otra cosa es NULL. */
@@ -48,12 +69,29 @@ export async function GET() {
   try {
     await ensureColumns();
     await ensureTablaComprobantes();
-    const sql = `SELECT * FROM ingresos ORDER BY id DESC`;
-    const resultados: any = await query(sql);
+    const resultados: any = await query(`SELECT * FROM ingresos ORDER BY id DESC`);
+
+    // La pulgada sale del producto guardado. Para los ingresos cargados antes
+    // de producto_id se busca por el texto de la resistencia, pero solo si un
+    // único producto la tiene: si hay dos (280 de 4" y de 5") no se adivina.
+    const productos: any = await query('SELECT id, resistencia, pulgada FROM productos');
+    const pulgadaPorId = new Map<number, string>();
+    const porResistencia = new Map<string, string[]>();
+    productos.forEach((p: any) => {
+      pulgadaPorId.set(Number(p.id), p.pulgada);
+      const lista = porResistencia.get(p.resistencia) || [];
+      lista.push(p.pulgada);
+      porResistencia.set(p.resistencia, lista);
+    });
+    const pulgadaDe = (r: any): string | null => {
+      if (r.producto_id && pulgadaPorId.has(Number(r.producto_id))) return pulgadaPorId.get(Number(r.producto_id)) ?? null;
+      const candidatas = porResistencia.get(r.resistencia);
+      return candidatas && candidatas.length === 1 ? candidatas[0] : null;
+    };
     // Solo los metadatos de los comprobantes (id, nombre, tipo), no el archivo:
     // la lista se mantiene liviana y el archivo se pide a /api/comprobantes.
     const meta = await metaComprobantes('ingreso', resultados.map((r: any) => r.id));
-    const data = resultados.map((r: any) => ({ ...r, comprobantes: meta[r.id] || [] }));
+    const data = resultados.map((r: any) => ({ ...r, pulgada: pulgadaDe(r), comprobantes: meta[r.id] || [] }));
     return NextResponse.json({ success: true, data });
   } catch (error: any) {
     console.error("Error al obtener los ingresos:", error);
@@ -68,7 +106,8 @@ export async function POST(request: Request) {
   try {
     await ensureColumns();
     const body = await request.json();
-    const { banco, nombreCliente, rif, vendedor, comision_porcentaje, comision_monto, descripcion, m3, resistencia, tasaCambio, aplicaIva, tipoDocumento, referencia } = body;
+    const { banco, nombreCliente, rif, vendedor, comision_porcentaje, comision_monto, descripcion, m3, tasaCambio, aplicaIva, tipoDocumento, referencia } = body;
+    const { productoId, resistencia } = await resolverProducto(body);
     // Obligatorio para los ingresos nuevos: sin esto el reporte por tipo no
     // sirve, y un valor por defecto significaría clasificar plata sin que
     // nadie lo haya decidido. Los ingresos viejos quedan en NULL porque ya
@@ -109,8 +148,8 @@ export async function POST(request: Request) {
     const comprobantes = prepararComprobantes(body.comprobantes);
     await ensureTablaComprobantes();
 
-    const sql = `INSERT INTO ingresos (banco, nombreCliente, rif, vendedor, comision_porcentaje, comision_monto, descripcion, m3, resistencia, precioBs, precioDivisa, tasaCambio, aplicaIva, montoIva, tipoDocumento, referencia, moneda, tipo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
-    const values = [banco, nombreCliente, rif, vendedor, comision_porcentaje || null, comision_monto || null, descripcion || null, m3 ? parseFloat(m3) : null, resistencia || null, precioBs, precioDivisa, tasaCambioNum, aplicaIvaSql, montoIva || null, tipoDocumento, referencia, moneda, tipo];
+    const sql = `INSERT INTO ingresos (banco, nombreCliente, rif, vendedor, comision_porcentaje, comision_monto, descripcion, m3, resistencia, producto_id, precioBs, precioDivisa, tasaCambio, aplicaIva, montoIva, tipoDocumento, referencia, moneda, tipo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    const values = [banco, nombreCliente, rif, vendedor, comision_porcentaje || null, comision_monto || null, descripcion || null, m3 ? parseFloat(m3) : null, resistencia, productoId, precioBs, precioDivisa, tasaCambioNum, aplicaIvaSql, montoIva || null, tipoDocumento, referencia, moneda, tipo];
     // Ingreso y comprobantes en una sola transacción: o quedan los dos o
     // ninguno. Antes el comprobante se descartaba siempre.
     const ingresoId = await transaccion(async (conn) => {
@@ -168,7 +207,8 @@ export async function PUT(request: Request) {
     }
     const anterior = anteriores[0];
 
-    const { banco, nombreCliente, rif, vendedor, comision_porcentaje, comision_monto, descripcion, m3, resistencia, tasaCambio, aplicaIva, tipoDocumento, referencia } = body;
+    const { banco, nombreCliente, rif, vendedor, comision_porcentaje, comision_monto, descripcion, m3, tasaCambio, aplicaIva, tipoDocumento, referencia } = body;
+    const { productoId, resistencia } = await resolverProducto(body);
 
     const tipo = tipoIngreso(body.tipo);
     if (!tipo) {
@@ -197,8 +237,8 @@ export async function PUT(request: Request) {
 
     const comprobantes = prepararComprobantes(body.comprobantes);
 
-    const sql = `UPDATE ingresos SET banco = ?, nombreCliente = ?, rif = ?, vendedor = ?, comision_porcentaje = ?, comision_monto = ?, descripcion = ?, m3 = ?, resistencia = ?, precioBs = ?, precioDivisa = ?, tasaCambio = ?, aplicaIva = ?, montoIva = ?, tipoDocumento = ?, referencia = ?, moneda = ?, tipo = ? WHERE id = ?`;
-    const values = [banco, nombreCliente, rif, vendedor, comision_porcentaje || null, comision_monto || null, descripcion || null, m3 ? parseFloat(m3) : null, resistencia || null, precioBs, precioDivisa, tasaCambioNum, aplicaIvaSql, montoIva || null, tipoDocumento, referencia, moneda, tipo, id];
+    const sql = `UPDATE ingresos SET banco = ?, nombreCliente = ?, rif = ?, vendedor = ?, comision_porcentaje = ?, comision_monto = ?, descripcion = ?, m3 = ?, resistencia = ?, producto_id = ?, precioBs = ?, precioDivisa = ?, tasaCambio = ?, aplicaIva = ?, montoIva = ?, tipoDocumento = ?, referencia = ?, moneda = ?, tipo = ? WHERE id = ?`;
+    const values = [banco, nombreCliente, rif, vendedor, comision_porcentaje || null, comision_monto || null, descripcion || null, m3 ? parseFloat(m3) : null, resistencia, productoId, precioBs, precioDivisa, tasaCambioNum, aplicaIvaSql, montoIva || null, tipoDocumento, referencia, moneda, tipo, id];
 
     await transaccion(async (conn) => {
       await conn.execute(sql, values);
@@ -217,11 +257,12 @@ export async function PUT(request: Request) {
         tasaCambio: anterior.tasaCambio, aplicaIva: anterior.aplicaIva, montoIva: anterior.montoIva,
         tipoDocumento: anterior.tipoDocumento, referencia: anterior.referencia,
         moneda: anterior.moneda, tipo: anterior.tipo, m3: anterior.m3,
+        resistencia: anterior.resistencia, producto_id: anterior.producto_id ?? null,
       },
       datos_nuevos: {
         banco, nombreCliente, rif, vendedor, precioBs, precioDivisa, tasaCambio: tasaCambioNum,
         aplicaIva: aplicaIvaSql, montoIva, tipoDocumento, referencia, moneda, tipo,
-        m3: m3 ? parseFloat(m3) : null,
+        m3: m3 ? parseFloat(m3) : null, resistencia, producto_id: productoId,
       },
       ip_address: getClientIp(request),
     });

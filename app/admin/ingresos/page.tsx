@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { IngresoForm } from '@/components/forms/ingreso-form';
 import { Plus, X, TrendingUp, Pencil, DollarSign, Receipt, Droplets } from 'lucide-react';
 import { formatearFecha } from '@/lib/fecha';
+import { etiquetaProducto } from '@/lib/producto';
 import { ComprobanteLinks } from '@/components/comprobante-links';
 function formatBs(v: number) { return v.toLocaleString('es-VE', { minimumFractionDigits: 2 }) + ' Bs'; }
 function formatUsd(v: number) { return '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
@@ -190,13 +191,14 @@ export default function IngresosPage() {
                   <td className="px-4 py-3 text-slate-700">{ing.banco}</td>
                   <td className="px-4 py-3 text-slate-700">{ing.nombreCliente}</td>
                   <td className="px-4 py-3 text-slate-700">{ing.vendedor || '—'}</td>
-                  {/* El producto es la resistencia que se eligió en el
-                      formulario. Los ingresos sin producto (cobros que no son
-                      de concreto, o cargados antes) salen con un guión. */}
+                  {/* El producto como se nombra en planta: resistencia y
+                      pulgada (280 5"). Los ingresos sin producto (cobros que
+                      no son de concreto, o cargados antes) salen con un
+                      guión. */}
                   <td className="px-4 py-3">
                     {ing.resistencia ? (
                       <span className="inline-flex items-center rounded-lg bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 ring-1 ring-inset ring-slate-200 whitespace-nowrap">
-                        {ing.resistencia}
+                        {etiquetaProducto(ing.resistencia, ing.pulgada)}
                       </span>
                     ) : (
                       <span className="text-slate-400">—</span>

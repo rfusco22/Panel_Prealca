@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { AlertCircle, CheckCircle2, TrendingUp, Loader2, Upload, X, Paperclip } from 'lucide-react';
 import { prepararComprobante } from '@/lib/preparar-comprobante';
+import { etiquetaProducto } from '@/lib/producto';
 
 // Mismo tope que el servidor (lib/comprobantes.ts).
 const MAX_COMPROBANTES = 5;
@@ -45,6 +46,11 @@ export function IngresoForm({ onAdd, onClose, ingreso }: IngresoFormProps) {
   );
   const [descripcion, setDescripcion] = useState(ingreso?.descripcion || '');
   const [m3, setM3] = useState(ingreso?.m3 != null ? String(ingreso.m3) : '');
+  // El producto se elige por id: varios comparten la resistencia ("280
+  // kgf/cm²") y solo cambia la pulgada, así que la resistencia sola no dice
+  // cuál fue. La resistencia en texto queda como respaldo para los ingresos
+  // viejos que todavía no tienen producto.
+  const [productoId, setProductoId] = useState(ingreso?.producto_id ? String(ingreso.producto_id) : '');
   const [resistencia, setResistencia] = useState(ingreso?.resistencia || '');
   // En edición se respeta la moneda en que entró la plata (define en qué
   // moneda se paga la comisión). El monto guardado siempre es precioBs sin
@@ -95,7 +101,14 @@ export function IngresoForm({ onAdd, onClose, ingreso }: IngresoFormProps) {
         const selectData = await selectRes.json();
         setListaClientes(selectData.clientes || []);
         setListaVendedores(selectData.vendedores || []);
-        setListaProductos(selectData.productos || []);
+        const productos = selectData.productos || [];
+        setListaProductos(productos);
+        // Ingreso viejo, sin producto_id: si un solo producto tiene esa
+        // resistencia, se deja elegido. Si hay varios, queda para elegir.
+        if (ingreso && !ingreso.producto_id && ingreso.resistencia) {
+          const coinciden = productos.filter((p: any) => p.resistencia === ingreso.resistencia);
+          if (coinciden.length === 1) setProductoId(String(coinciden[0].id));
+        }
 
         const bancosData = await bancosRes.json();
         const bancos = Array.isArray(bancosData) ? bancosData : [];
@@ -178,6 +191,7 @@ export function IngresoForm({ onAdd, onClose, ingreso }: IngresoFormProps) {
         bancoId: Number(bancoId), nombreCliente, rif, vendedor, descripcion,
         clienteId: Number(clienteId),
         m3: parseFloat(m3) || 0,
+        producto_id: productoId ? Number(productoId) : null,
         resistencia,
         precioBs: precioBsNum,
         precioDivisa: totalUsd,
@@ -202,7 +216,7 @@ export function IngresoForm({ onAdd, onClose, ingreso }: IngresoFormProps) {
       if (editando) return;
       setTimeout(() => {
         setBancoId(''); setClienteId(''); setNombreCliente(''); setRif(''); setVendedor('');
-        setValorComision(''); setDescripcion(''); setM3(''); setResistencia('');
+        setValorComision(''); setDescripcion(''); setM3(''); setProductoId(''); setResistencia('');
         setPrecioBs(''); setPrecioUsd(''); setMonedaEntrada('BS');
         setAplicaIva(false); setTipoDocumento('FACTURA'); setTipo('');
         setReferencia(''); setComprobantes([]); setShowSuccess(false);
@@ -391,10 +405,20 @@ export function IngresoForm({ onAdd, onClose, ingreso }: IngresoFormProps) {
                 <input type="number" step="0.01" value={m3} onChange={e => setM3(e.target.value)} className={inputCls} placeholder="Opcional" />
               </div>
               <div>
-                <label className={labelCls}>Resistencia</label>
-                <select value={resistencia} onChange={e => setResistencia(e.target.value)} className={inputCls}>
+                <label className={labelCls}>Producto</label>
+                <select
+                  value={productoId}
+                  onChange={e => {
+                    setProductoId(e.target.value);
+                    const elegido = listaProductos.find((p: any) => String(p.id) === e.target.value);
+                    setResistencia(elegido?.resistencia || '');
+                  }}
+                  className={inputCls}
+                >
                   <option value="">Seleccione...</option>
-                  {listaProductos.map((p: any) => <option key={p.id} value={p.resistencia}>{p.resistencia} — {p.pulgada} ({p.unidad})</option>)}
+                  {listaProductos.map((p: any) => (
+                    <option key={p.id} value={p.id}>{etiquetaProducto(p.resistencia, p.pulgada)} ({p.unidad})</option>
+                  ))}
                 </select>
               </div>
             </div>
